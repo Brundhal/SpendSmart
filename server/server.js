@@ -23,6 +23,59 @@ app.get("/api/health", (req, res) => {
     });
 });
 
+// Consistent JSON response for unknown routes
+app.use((req, res) => {
+    res.status(404).json({
+        success: false,
+        message: "Route not found."
+    });
+});
+
+// Centralized error handling
+app.use((error, req, res, next) => {
+    if (error instanceof SyntaxError && error.status === 400 && "body" in error) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid JSON request body."
+        });
+    }
+
+    if (error.name === "ValidationError") {
+        const errors = Object.values(error.errors).map(validationError => validationError.message);
+        return res.status(400).json({
+            success: false,
+            message: "Please provide valid transaction details.",
+            errors
+        });
+    }
+
+    if (error.name === "CastError") {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid transaction data."
+        });
+    }
+
+    if (error.status >= 400 && error.status < 500) {
+        const response = {
+            success: false,
+            message: error.message
+        };
+
+        if (Array.isArray(error.errors)) {
+            response.errors = error.errors;
+        }
+
+        return res.status(error.status).json(response);
+    }
+
+    console.error("Unexpected server error:", error);
+    return res.status(500).json({
+        success: false,
+        message: "An unexpected server error occurred."
+    });
+});
+
 // Connect to MongoDB
 mongoose.connect(process.env.MONGO_URI)
     .then(() => {

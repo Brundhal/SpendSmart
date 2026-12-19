@@ -1,88 +1,188 @@
 
 const express = require("express");
 const router = express.Router();
+const mongoose = require("mongoose");
 const Expense = require("../models/Expense");
 
-// Get all transactions
-router.get("/", async (req, res) => {
+const allowedCategories = new Set([
+    "Food",
+    "Travel",
+    "Shopping",
+    "Education",
+    "Bills",
+    "Entertainment",
+    "Other",
+    "Income"
+]);
+
+const allowedUpdateFields = new Set(["title", "amount", "category", "type", "date"]);
+
+function validateTransaction(body, { requireAll = false } = {}) {
+    const errors = [];
+    const hasOwn = (field) => Object.prototype.hasOwnProperty.call(body, field);
+
+    if (requireAll || hasOwn("title")) {
+        if (typeof body.title !== "string") {
+            errors.push("Transaction title must be text.");
+        } else {
+            const title = body.title.trim();
+            if (title.length < 2) {
+                errors.push("Transaction title must be at least 2 characters.");
+            } else if (title.length > 100) {
+                errors.push("Transaction title must be 100 characters or fewer.");
+            }
+        }
+    }
+
+    if (requireAll || hasOwn("amount")) {
+        if (!Number.isFinite(body.amount) || body.amount <= 0) {
+            errors.push("Transaction amount must be a positive number.");
+        }
+    }
+
+    if (requireAll || hasOwn("category")) {
+        if (typeof body.category !== "string" || !allowedCategories.has(body.category.trim())) {
+            errors.push("Please provide a valid transaction category.");
+        }
+    }
+
+    if (requireAll || hasOwn("type")) {
+        if (!["income", "expense"].includes(body.type)) {
+            errors.push("Transaction type must be either income or expense.");
+        }
+    }
+
+    if (hasOwn("date")) {
+        if (typeof body.date !== "string" && !(body.date instanceof Date)) {
+            errors.push("Please provide a valid transaction date.");
+        } else {
+            const date = new Date(body.date);
+            if (Number.isNaN(date.getTime())) {
+                errors.push("Please provide a valid transaction date.");
+            }
+        }
+    }
+
+    return errors;
+}
+
+function validationError(errors) {
+    const error = new Error("Please provide valid transaction details.");
+    error.status = 400;
+    error.errors = errors;
+    return error;
+}
+
+function invalidObjectIdError() {
+    const error = new Error("Invalid transaction ID.");
+    error.status = 400;
+    return error;
+}
+
+function missingTransactionError() {
+    const error = new Error("Transaction not found.");
+    error.status = 404;
+    return error;
+}
+
+router.get("/", async (req, res, next) => {
     try {
         const expenses = await Expense.find().sort({ date: -1 });
         res.json(expenses);
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        next(error);
     }
 });
 
 // Add a transaction
-router.post("/", async (req, res) => {
+router.post("/", async (req, res, next) => {
     try {
         const { title, amount, category, type, date } = req.body;
+        const validationErrors = validateTransaction(req.body, { requireAll: true });
 
-        if (
-            !title?.trim() ||
-            !category ||
-            !["income", "expense"].includes(type) ||
-            !Number.isFinite(amount) ||
-            amount <= 0
-        ) {
-            return res.status(400).json({
-                message: "Please provide valid transaction details."
-            });
+        if (validationErrors.length > 0) {
+            throw validationError(validationErrors);
         }
 
         const newExpense = new Expense({
-            title,
+            title: title.trim(),
             amount,
-            category,
+            category: category.trim(),
             type,
             date
         });
 
         const savedExpense = await newExpense.save();
         res.status(201).json(savedExpense);
-
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        next(error);
     }
 });
 
 // Update a transaction
-router.put("/:id", async (req, res) => {
+router.put("/:id", async (req, res, next) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            throw invalidObjectIdError();
+        }
+
+        if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+            throw validationError(["Please provide transaction fields to update."]);
+        }
+
+        const unknownFields = Object.keys(req.body).filter(field => !allowedUpdateFields.has(field));
+        if (unknownFields.length > 0) {
+            throw validationError(["Only title, amount, category, type, and date can be updated."]);
+        }
+
+        if (Object.keys(req.body).length === 0) {
+            throw validationError(["Please provide at least one transaction field to update."]);
+        }
+
+        const validationErrors = validateTransaction(req.body);
+        if (validationErrors.length > 0) {
+            throw validationError(validationErrors);
+        }
+
+        const updates = {};
+        for (const field of allowedUpdateFields) {
+            if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+                updates[field] = typeof req.body[field] === "string" ? req.body[field].trim() : req.body[field];
+            }
+        }
+
         const updatedExpense = await Expense.findByIdAndUpdate(
             req.params.id,
-            req.body,
+            updates,
             { new: true, runValidators: true }
         );
 
         if (!updatedExpense) {
-            return res.status(404).json({
-                message: "Transaction not found."
-            });
+            throw missingTransactionError();
         }
 
         res.json(updatedExpense);
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        next(error);
     }
 });
 
 // Delete a transaction
-router.delete("/:id", async (req, res) => {
+router.delete("/:id", async (req, res, next) => {
     try {
-        const deletedExpense = await Expense.findByIdAndDelete(
-            req.params.id
-        );
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            throw invalidObjectIdError();
+        }
+
+        const deletedExpense = await Expense.findByIdAndDelete(req.params.id);
 
         if (!deletedExpense) {
-            return res.status(404).json({
-                message: "Transaction not found."
-            });
+            throw missingTransactionError();
         }
 
         res.json({ message: "Transaction deleted successfully." });
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        next(error);
     }
 });
 
